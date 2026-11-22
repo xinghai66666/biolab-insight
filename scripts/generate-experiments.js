@@ -16,7 +16,9 @@ const RECIPE_FILES = [
   'recipes-molecular.js',
   'recipes-micro-qc.js',
   'recipes-supplement-a.js',
-  'recipes-supplement-b.js'
+  'recipes-supplement-b.js',
+  'recipes-supplement-c.js',
+  'recipes-supplement-d.js'
 ];
 
 const recipes = [];
