@@ -1,6 +1,7 @@
 'use strict';
 
 const state = { types: [], records: [], stats: {}, currentType: null };
+const STORAGE_MODE = 'server';
 
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
@@ -13,7 +14,11 @@ async function api(path, opts = {}) {
     body: opts.body ? JSON.stringify(opts.body) : undefined
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || '请求失败');
+  if (!res.ok) {
+    const e = new Error(data.error || '请求失败');
+    e.status = res.status;
+    throw e;
+  }
   return data;
 }
 
@@ -24,6 +29,7 @@ function toast(msg) {
 
 /** 当前表单是否承载着一条历史记录（用于提示"保存会新建而非覆盖"） */
 let viewingId = null;
+let recordOpenSeq = 0;
 function clearViewing() {
   viewingId = null;
   const banner = $('#viewingBanner');
@@ -341,7 +347,7 @@ function updateTypeHint(typeId) {
 
 function metricFieldHtml(m) {
   if (m.type === 'enum') {
-    const input = `<select name="m_${m.key}" data-default="${esc(m.expected || m.options[0])}" ${m.note ? 'title="' + esc(m.note) + '"' : ''}>${m.options.map(o => `<option value="${esc(o)}" ${o === m.expected ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+    const input = `<select name="m_${m.key}" ${m.note ? 'title="' + esc(m.note) + '"' : ''}><option value="" selected>未记录</option>${m.options.map(o => `<option value="${esc(o)}">${esc(o)}</option>`).join('')}</select>`;
     const expected = m.expected ? `期望 ${m.expected}` : (m.note || '');
     return `<div class="metric-field" data-core="${m.core === false ? 0 : 1}">
       <div class="metric-label"><span>${esc(m.label)}</span></div>
@@ -390,7 +396,7 @@ function expandOptionalIfFilled() {
   const toggle = $('#optToggle');
   if (!body || !toggle) return;
   const filled = [...body.querySelectorAll('input')].some(el => String(el.value || '').trim())
-    || [...body.querySelectorAll('select')].some(el => el.value !== el.dataset.default);
+    || [...body.querySelectorAll('select')].some(el => String(el.value || '').trim());
   if (filled) {
     body.classList.add('show');
     toggle.classList.add('open');
@@ -467,6 +473,9 @@ $('#previewBtn').addEventListener('click', async () => {
   if (cs.total && cs.filled === 0) return toast('请至少填写一项关键指标：' + cs.missing.slice(0, 3).join('、'));
   try {
     const { errors, ...body } = payload;
+    // 预览历史记录时排除记录本身，避免“当前批次”被纳入自身历史基线，
+    // 导致趋势预警消失或结果变化；另存为新记录时不排除。
+    if (viewingId) body.excludeId = viewingId;
     const { analysis } = await api('/api/analyze', { method: 'POST', body });
     renderAnalysis(analysis, false);
     $('#analysisResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -490,11 +499,17 @@ $('#analysisForm').addEventListener('submit', async e => {
     const { analysis } = await api('/api/experiments', { method: 'POST', body });
     renderAnalysis(analysis, true);
     clearViewing();
-    toast('已保存到服务端并生成分析');
+    toast(STORAGE_MODE === 'memory'
+      ? '已保存到当前页面并生成分析（刷新后恢复内置演示数据）'
+      : '已保存到服务端并生成分析');
     $('#analysisResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (err) { toast(err.message); }
   finally {
-    if (btn) { btn.disabled = false; btn.textContent = btn.dataset.label || '保存并分析'; }
+    if (btn) {
+      btn.disabled = false;
+      // clearViewing() 已说明当前没有查看态，不能恢复“另存”这段过期文案
+      btn.textContent = viewingId ? '另存为新记录' : '保存并分析';
+    }
   }
 });
 
@@ -502,6 +517,7 @@ function renderAnalysis(a, saved) {
   const box = $('#analysisResult');
   const s = a.summary;
   const sevLabel = { critical: '严重', high: '高', medium: '中', low: '低' };
+  const unknownMetricCount = (a.metricEvaluation || []).filter(x => x.status === 'unknown').length;
 
   const findingsHtml = a.findings.length ? a.findings.map(f => `
     <div class="finding">
@@ -514,7 +530,7 @@ function renderAnalysis(a, saved) {
         <div><h4>可能原因</h4><ol>${f.causes.map(c => `<li>${esc(c.text)}</li>`).join('')}</ol></div>
         <div><h4>排查建议</h4><ol>${f.actions.map(x => `<li>${esc(x.text)}</li>`).join('')}</ol></div>
       </div>
-    </div>`).join('') : '<div class="empty">未识别到显著异常，结果可用于后续判读。</div>';
+    </div>`).join('') : `<div class="empty">未识别到显著异常${unknownMetricCount ? `，但 ${unknownMetricCount} 项指标未记录，请补齐后再判读` : '，结果可用于后续判读'}。</div>`;
 
   box.innerHTML = `
     <div class="panel">
@@ -538,7 +554,15 @@ function renderAnalysis(a, saved) {
         </div>
       </div>
       <div class="section-title"><span class="n">${a.anomalies.length}</span> 指标异常项</div>
-      ${a.anomalies.length ? a.anomalies.map(x => `<div class="anom-item"><span class="badge ${x.status === 'critical' ? 'critical' : 'medium'}">${x.status === 'critical' ? '严重' : '偏离'}</span> <strong>${esc(x.label)}</strong> — ${esc(x.note || '')}</div>`).join('') : '<div class="muted">各项指标均在正常区间。</div>'}
+      ${(() => {
+        if (a.anomalies.length) {
+          return a.anomalies.map(x => `<div class="anom-item"><span class="badge ${x.status === 'critical' ? 'critical' : 'medium'}">${x.status === 'critical' ? '严重' : '偏离'}</span> <strong>${esc(x.label)}</strong> — ${esc(x.note || '')}</div>`).join('');
+        }
+        const unknown = (a.metricEvaluation || []).filter(x => x.status === 'unknown').length;
+        return unknown
+          ? `<div class="muted">已记录指标未见明显偏离；${unknown} 项指标未记录，不能据此判定全部正常。</div>`
+          : '<div class="muted">各项指标均已记录且处于正常区间。</div>';
+      })()}
       ${a.trends.length ? `<div class="section-title"><span class="n">${a.trends.length}</span> 历史趋势漂移</div>${a.trends.map(t => `<div class="trend-item">${esc(t.description)}</div>`).join('')}` : ''}
     </div>
     <div class="panel">
@@ -606,18 +630,37 @@ async function loadRecords() {
   }));
   $$('.record-del').forEach(btn => btn.addEventListener('click', async e => {
     e.stopPropagation();
+    if (btn.disabled) return;
     if (!confirm('确定删除这条实验记录？删除后不可恢复。')) return;
+    const oldText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '…';
     try {
       await api('/api/experiments/' + encodeURIComponent(btn.dataset.del), { method: 'DELETE' });
       toast('记录已删除');
       loadRecords();
       loadDashboard().catch(() => {});
-    } catch (err) { toast('删除失败：' + err.message); }
+    } catch (err) {
+      toast('删除失败：' + err.message);
+      btn.disabled = false;
+      btn.textContent = oldText;
+    }
   }));
 }
 
 async function openRecord(id) {
-  const { record } = await api('/api/experiments/' + id);
+  const seq = ++recordOpenSeq;
+  let record;
+  try {
+    ({ record } = await api('/api/experiments/' + encodeURIComponent(id)));
+  } catch (e) {
+    if (seq !== recordOpenSeq) return;
+    toast('打开记录失败：' + e.message);
+    loadRecords();
+    return;
+  }
+  // 先点击了 B、后返回的 A 已过期：只展示最后一次选择，避免界面“跳回去”
+  if (seq !== recordOpenSeq) return;
   switchView('new');
   $('#analysisForm').reset();
   setTypeSelection(record.type);
@@ -967,7 +1010,7 @@ $('#kbTogglePitfalls').addEventListener('click', e => {
 });
 
 /* ===== 实验问答 ===== */
-const qaState = { messages: [], context: null, busy: false, inited: false, quick: [] };
+const qaState = { messages: [], context: null, busy: false, inited: false, quick: [], generation: 0 };
 
 const QA_CONF = { high: '高匹配', medium: '中等匹配', low: '低匹配' };
 
@@ -1127,6 +1170,8 @@ function syncQaHero() {
 async function askQa(question) {
   const q = String(question || '').trim();
   if (!q || qaState.busy) return;
+  // 每次提问都有独立代数；清空对话后立即提升代数，让旧响应失效
+  const generation = ++qaState.generation;
   // 在回复框的问题里只提到一个实验时，自动把它设为回答范围
   if (!qaState.context?.protocolId) {
     const named = (qaState.protocols || []).filter(p => q.includes(p.name));
@@ -1141,9 +1186,11 @@ async function askQa(question) {
   if (input) { input.value = ''; input.style.height = 'auto'; }
   try {
     const data = await api('/api/qa', { method: 'POST', body: { question: q, context: qaState.context || {} } });
+    if (generation !== qaState.generation) return;
     qaState.context = data.context || qaState.context;
     qaState.messages.push({ role: 'bot', data });
   } catch (e) {
+    if (generation !== qaState.generation) return;
     qaState.messages.push({
       role: 'bot',
       data: {
@@ -1156,8 +1203,10 @@ async function askQa(question) {
       }
     });
   } finally {
-    qaState.busy = false;
-    renderQaThread();
+    if (generation === qaState.generation) {
+      qaState.busy = false;
+      renderQaThread();
+    }
   }
 }
 
@@ -1210,8 +1259,11 @@ $('#qaInput').addEventListener('input', e => {
 $('#qaScope').addEventListener('change', e => setQaScope(e.target.value));
 
 $('#qaClear').addEventListener('click', () => {
+  qaState.generation++;
+  qaState.busy = false;
   qaState.messages = [qaWelcome()];
   qaState.context = null;
+  setQaScope('', false);
   renderQaThread();
 });
 

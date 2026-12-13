@@ -21,8 +21,25 @@ function mime(p) {
 const KB = require(path.join(ROOT, 'lib/knowledge-base'));
 const { PROTOCOLS } = require(path.join(ROOT, 'lib/protocol-knowledge'));
 const { REAGENTS } = require(path.join(ROOT, 'lib/reagent-glossary'));
-const seedDb = JSON.parse(read(path.join(ROOT, 'data/experiments.json')));
 const { CELLS, ADHERENCE_GROUPS } = require(path.join(ROOT, 'lib/cell-atlas'));
+const seedAnalyzer = require(path.join(ROOT, 'lib/analyzer'));
+const seedSamples = require(path.join(ROOT, 'lib/seed-data'));
+
+/* 单文件版必须使用固定演示数据，而不是当前运行数据库：
+ * 1) 防止用户的新增/临时记录被无提示打包进要分发的 HTML；
+ * 2) 避免记录文本中的 </script> 在内联脚本上下文中提前闭合脚本。
+ */
+const seedRecords = [];
+const RECORDS = seedSamples.map((s, i) => {
+  const rec = {
+    ...s,
+    id: 'demo_' + String(i + 1).padStart(3, '0'),
+    createdAt: new Date(Date.UTC(2026, 10, 20, 8, 0, 0) + i * 60 * 1000).toISOString()
+  };
+  rec.analysis = seedAnalyzer.analyze(rec, seedRecords.filter(r => r.type === rec.type).slice(-10));
+  seedRecords.push(rec);
+  return rec;
+});
 
 const DATA = {
   KB: {
@@ -34,7 +51,7 @@ const DATA = {
   REAGENTS,
   CELLS,
   ADHERENCE_GROUPS,
-  RECORDS: seedDb.records
+  RECORDS
 };
 
 /* ---------- 2. 规则引擎（把 CommonJS 转成浏览器内联脚本） ---------- */
@@ -65,9 +82,22 @@ const PROTOCOL_KB = {
   return 'const QA_ENGINE = (function () {\n' + src + '\n})();';
 }
 
+/* JSON.stringify 不转义 <：记录里的 </script> 会提前闭合内联脚本。
+ * 内联到 <script> 时把 HTML 敏感字符和旧 JS 行分隔符全部转义。 */
+function inlineJson(value) {
+  const out = JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  if (out.includes('</')) throw new Error('内联 JSON 序列化校验失败：仍存在 HTML 结束标签');
+  return out;
+}
+
 const engineScript = `
 /* ===== 内嵌数据（由 scripts/build-single-file.js 生成） ===== */
-const SINGLE_DATA = ${JSON.stringify(DATA)};
+const SINGLE_DATA = ${inlineJson(DATA)};
 
 /* ===== 内嵌分析引擎 ===== */
 ${browserizeAnalyzer(read(path.join(ROOT, 'lib/analyzer.js')))}
@@ -78,7 +108,8 @@ ${browserizeQa(read(path.join(ROOT, 'lib/qa-engine.js')))}
 `;
 
 /* ---------- 3. 用内存 API 替换 fetch ---------- */
-const appSrc = read(path.join(PUB, 'app.js'));
+const appSrc = read(path.join(PUB, 'app.js'))
+  .replace("const STORAGE_MODE = 'server';", "const STORAGE_MODE = 'memory';");
 const apiStart = appSrc.indexOf('async function api(');
 const apiEnd = appSrc.indexOf('\nfunction toast(');
 if (apiStart < 0 || apiEnd < 0) throw new Error('无法定位 app.js 的 api() 函数');
@@ -91,6 +122,23 @@ const localApi = `async function api(path, opts = {}) {
   const db = SINGLE_STORE;
   const fail = (status, error) => { const e = new Error(error); e.status = status; throw e; };
   const clone = o => JSON.parse(JSON.stringify(o));
+
+  const FIELD_LIMITS = { title: 120, batch: 40, operator: 40, objective: 600, observations: 4000 };
+  function checkFields(payload) {
+    for (const [key, max] of Object.entries(FIELD_LIMITS)) {
+      const v = payload[key];
+      if (v == null) continue;
+      if (typeof v !== 'string') fail(400, key + ' 格式不正确');
+      if (v.length > max) fail(400, '「' + key + '」超出长度上限（' + max + ' 字）');
+    }
+    if (payload.date != null) {
+      if (typeof payload.date !== 'string') fail(400, '日期格式不正确');
+      const valid = /^\\d{4}-\\d{2}-\\d{2}$/.test(payload.date) &&
+        !Number.isNaN(Date.parse(payload.date + 'T00:00:00Z')) &&
+        new Date(payload.date + 'T00:00:00Z').toISOString().slice(0, 10) === payload.date;
+      if (!valid) fail(400, '日期须为有效的 YYYY-MM-DD 日期');
+    }
+  }
 
   function summary(r) {
     if (!r) return null;
@@ -124,14 +172,17 @@ const localApi = `async function api(path, opts = {}) {
   function cleanMetrics(type, metrics) {
     const def = SINGLE_DATA.KB.EXPERIMENT_TYPES[type];
     const out = {};
-    if (!metrics || typeof metrics !== 'object') return out;
+    if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) return out;
     for (const m of def.metrics) {
       if (!(m.key in metrics)) continue;
       const raw = metrics[m.key];
       if (raw === null || raw === undefined) continue;
       if (m.type === 'enum') {
         const sv = String(raw).trim();
-        if (sv) out[m.key] = sv;
+        if (!sv) continue;
+        const options = m.options || [];
+        if (options.length && !options.includes(sv)) throw new Error(m.label + ' 只能填写：' + options.join(' / '));
+        out[m.key] = sv;
         continue;
       }
       const arr = Array.isArray(raw) ? raw : [raw];
@@ -139,6 +190,7 @@ const localApi = `async function api(path, opts = {}) {
       const nums = [];
       for (const v of arr) {
         if (v === null || v === undefined) continue;
+        if (typeof v === 'boolean') throw new Error('指标「' + m.label + '」不是有效数值');
         if (typeof v === 'string' && !v.trim()) continue;
         const n = Number(v);
         if (!Number.isFinite(n)) throw new Error('指标「' + m.label + '」不是有效数值');
@@ -193,8 +245,9 @@ const localApi = `async function api(path, opts = {}) {
     return { records: list, stats: stats() };
   }
   if (pathname === '/api/experiments' && method === 'POST') {
-    if (!body.type || !SINGLE_DATA.KB.EXPERIMENT_TYPES[body.type]) fail(400, '无效的实验类型');
+    if (!body.type || !Object.prototype.hasOwnProperty.call(SINGLE_DATA.KB.EXPERIMENT_TYPES, body.type)) fail(400, '无效的实验类型');
     if (!String(body.title || '').trim()) fail(400, '请填写实验标题');
+    checkFields(body);
     let metrics;
     try { metrics = cleanMetrics(body.type, body.metrics); } catch (e) { fail(400, e.message); }
     const clean = { ...body, metrics, title: String(body.title).trim() };
@@ -220,14 +273,16 @@ const localApi = `async function api(path, opts = {}) {
     return { ok: true };
   }
   if (pathname === '/api/analyze' && method === 'POST') {
-    if (!body.type || !SINGLE_DATA.KB.EXPERIMENT_TYPES[body.type]) fail(400, '无效的实验类型');
+    if (!body.type || !Object.prototype.hasOwnProperty.call(SINGLE_DATA.KB.EXPERIMENT_TYPES, body.type)) fail(400, '无效的实验类型');
+    checkFields(body);
     let metrics;
     try { metrics = cleanMetrics(body.type, body.metrics); } catch (e) { fail(400, e.message); }
     return { analysis: analyzeRecord({ ...body, metrics }, history(body.type, body.excludeId || null)) };
   }
   if (pathname === '/api/stats' && method === 'GET') return stats();
   if (pathname === '/api/seed' && method === 'POST') {
-    return { ok: true, message: '单文件版已内置演示数据', total: db.records.length };
+    if (db.records.length === 0) db.records = clone(SINGLE_DATA.RECORDS);
+    return { ok: true, message: '已恢复内置演示数据', total: db.records.length };
   }
   fail(404, '单文件版不支持该接口：' + pathname);
 }`;
@@ -256,6 +311,13 @@ html = html.replace('<link rel="icon" type="image/png" href="favicon.png">',
   () => '<link rel="icon" type="image/png" href="' + faviconUri + '">');
 const logoUri = b64(path.join(PUB, 'brand-logo.png'));
 html = html.replace('src="brand-logo.png"', () => 'src="' + logoUri + '"');
+
+html = html.replace('<div class="storage-badge">数据存储：服务端文件持久化</div>',
+  '<div class="storage-badge">数据存储：当前页面内存（刷新恢复演示数据）</div>');
+html = html.replace('<li>实验数据与记录：服务端持久化，健康度评分与四级预警，支持同类型历史批次趋势对比、报告打印／导出与记录删除</li>',
+  '<li>实验数据与记录：保存在当前页面内存，刷新后恢复内置演示数据；支持健康度评分与四级预警、同类型历史批次趋势对比、报告打印／导出与记录删除</li>');
+html = html.replace('<p>后端采用 Node.js 原生模块构建 REST API，全部业务数据保存在服务端数据文件中（原子写入），浏览器端不保存任何业务数据。分析引擎为',
+  '<p>本单文件版不需要后端服务：CSS、脚本、知识库、试剂与演示记录全部内嵌在当前 HTML 中，业务数据仅保存在当前页面内存，刷新后恢复内置演示数据。分析引擎为');
 
 let ops = read(path.join(PUB, 'operations.js'));
 ops = ops.replace(/images\/op-[a-z-]+\.jpg/g, m => b64(path.join(PUB, m)));

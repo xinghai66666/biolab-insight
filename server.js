@@ -60,7 +60,16 @@ function readBody(req) {
     });
     req.on('end', () => {
       if (tooLarge) return reject(new Error('请求体过大'));
-      try { resolve(body ? JSON.parse(body) : {}); } catch (e) { reject(new Error('JSON 解析失败')); }
+      try {
+        const parsed = body ? JSON.parse(body) : {};
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return reject(new Error('JSON 顶层必须是对象'));
+        }
+        resolve(parsed);
+      } catch (e) {
+        if (e && e.message === 'JSON 顶层必须是对象') return reject(e);
+        reject(new Error('JSON 解析失败'));
+      }
     });
     req.on('error', reject);
   });
@@ -156,15 +165,46 @@ function checkFields(body) {
     if (typeof v !== 'string') return `${key} 格式不正确`;
     if (v.length > max) return `「${key}」超出长度上限（${max} 字）`;
   }
-  if (body.date != null && typeof body.date !== 'string') return '日期格式不正确';
+  if (body.date != null) {
+    if (typeof body.date !== 'string') return '日期格式不正确';
+    const valid = /^\d{4}-\d{2}-\d{2}$/.test(body.date) &&
+      !Number.isNaN(Date.parse(body.date + 'T00:00:00Z')) &&
+      new Date(body.date + 'T00:00:00Z').toISOString().slice(0, 10) === body.date;
+    if (!valid) return '日期须为有效的 YYYY-MM-DD 日期';
+  }
   return null;
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://localhost');
+  let url;
+  try {
+    url = new URL(req.url, 'http://localhost');
+  } catch (_) {
+    return send(res, 400, { error: '请求地址不合法' });
+  }
   const p = url.pathname;
 
   if (req.method === 'OPTIONS') return send(res, 204, '');
+
+  // 写接口只接受同源 JSON 请求。没有 CORS 响应头并不能阻止 no-cors/text/plain
+  // 的“简单请求”到达服务端，因此必须同时限制 Content-Type 与来源。
+  if (req.method === 'POST' && p.startsWith('/api/')) {
+    if (req.headers['sec-fetch-site'] === 'cross-site') {
+      return send(res, 403, { error: '拒绝跨站请求' });
+    }
+    const origin = req.headers.origin;
+    if (origin) {
+      let originHost = '';
+      try { originHost = new URL(origin).host; } catch (_) {}
+      if (!originHost || originHost !== req.headers.host) {
+        return send(res, 403, { error: '请求来源与服务地址不一致' });
+      }
+    }
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (!/^application\/json(?:\s*;|$)/.test(contentType)) {
+      return send(res, 415, { error: '写接口仅接受 application/json' });
+    }
+  }
 
   try {
     // ---------- API ----------
@@ -287,9 +327,10 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     // 已知的请求类错误（请求体过大、JSON 解析失败）回 400；
     // 其余异常只写服务端日志，不把内部堆栈/路径回显给客户端
-    if (e && (e.message === '请求体过大' || e.message === 'JSON 解析失败')) {
+    if (e && (e.message === '请求体过大' || e.message === 'JSON 解析失败' || e.message === 'JSON 顶层必须是对象')) {
       return send(res, 400, { error: e.message });
     }
+    if (e instanceof URIError) return send(res, 400, { error: '请求路径编码不合法' });
     console.error('[server] 未处理异常:', e);
     return send(res, 500, { error: '服务器内部错误，请稍后重试' });
   }
