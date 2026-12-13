@@ -25,6 +25,7 @@
       <button class="nav-item" data-view="records" title="实验记录"><span class="nav-ico">☰</span><span class="nav-label">实验记录</span></button>
       <button class="nav-item" data-view="protocol" title="实验知识库"><span class="nav-ico">▤</span><span class="nav-label">实验知识库</span></button>
       <button class="nav-item" data-view="operations" title="实验操作库"><span class="nav-ico">⚒</span><span class="nav-label">实验操作库</span></button>
+      <button class="nav-item" data-view="cells" title="细胞图鉴"><span class="nav-ico">◈</span><span class="nav-label">细胞图鉴</span></button>
       <button class="nav-item" data-view="about" title="说明"><span class="nav-ico">ⓘ</span><span class="nav-label">说明</span></button>
       <button class="nav-item" data-view="settings" title="设置"><span class="nav-ico">⚙</span><span class="nav-label">设置</span></button>
     </nav>
@@ -77,6 +78,10 @@
     <!-- 实验分析 -->
     <section class="view" id="view-new">
       <form id="analysisForm" class="form-layout">
+        <div class="viewing-banner" id="viewingBanner" hidden>
+          <span>正在查看历史记录 <strong id="viewingTitle"></strong>，页面已回填当时的数值；保存会另建一条新记录，不会覆盖原记录。</span>
+          <button type="button" class="btn ghost" id="viewingClear">清空并新建</button>
+        </div>
         <div class="panel">
           <div class="panel-head"><h2>① 实验基本信息</h2><span class="head-hint" id="typeCountHint"></span></div>
           <div class="form-grid">
@@ -113,7 +118,7 @@
 
         <div class="form-actions">
           <button type="button" class="btn ghost" id="previewBtn">预览分析结果（不保存）</button>
-          <button type="submit" class="btn primary">保存并分析</button>
+          <button type="submit" class="btn primary" id="saveBtn">保存并分析</button>
         </div>
       </form>
 
@@ -161,6 +166,22 @@
         <div class="panel-head"><h2>操作图解</h2><span class="head-hint">通用参考流程 · 具体参数以本实验室 SOP 为准</span></div>
         <p class="muted">每张卡片对应一个具体操作：上方是动作示意，下方说明这个操作在做什么、有哪些关键要点与常见失误，可对照练习或现场复核。</p>
         <div id="operationsContent"></div>
+      </div>
+    </section>
+
+    <!-- 细胞图鉴 -->
+    <section class="view" id="view-cells">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>常用细胞图鉴</h2>
+          <span class="head-hint" id="cellCountHint">按培养方式与用途收录常用细胞系</span>
+        </div>
+        <p class="muted">点开任一细胞可查看知识卡：种属与组织来源、贴壁或悬浮、镜下形态特征、传代时机与比例、消化条件、培养基与注意事项。参数取公开细胞库说明书的通用参考值，实际以本实验室 SOP 与该细胞株证明文件为准。</p>
+        <div class="cell-toolbar">
+          <div class="cell-filters" id="cellFilters"></div>
+          <input type="search" class="cell-search" id="cellSearch" placeholder="搜索细胞名、种属、用途…" maxlength="40" aria-label="搜索细胞">
+        </div>
+        <div class="cell-grid" id="cellGrid"><div class="empty">正在载入细胞图鉴…</div></div>
       </div>
     </section>
 
@@ -264,6 +285,7 @@
           <li>健康度评分与四级预警，历史批次对比</li>
           <li>实验知识库：104 个实验、819 个步骤，支持详细步骤折叠、试剂知识卡与 NanoDrop 读数解读；实验选择器支持按名称搜索与分类浏览</li>
           <li>实验操作库：12 张操作卡片，配图采用 Wikimedia Commons 的真实仪器与操作照片（移液加样、离心、涡旋、PCR 配液、电泳、无菌操作、NanoDrop、离心机、PCR 仪、酶标仪、pH 计、电子天平）；点击卡片可展开操作图解与分步流程</li>
+          <li>细胞图鉴：21 个常用细胞系（293T、NIH/3T3、HeLa、A549、CHO-K1/CHO-S、HEK293F、Vero、MDCK、Jurkat、K562、RAW 264.7、hMSC、iPSC、HUVEC、Sf9 等），按贴壁/悬浮/半贴壁筛选与关键词搜索，每张知识卡给出种属与组织来源、镜下形态、传代时机（汇合度）与比例、消化条件、培养基、倍增时间、生物安全等级与操作注意</li>
           <li>实验问答（系统首页）：自然语言提问，可在对话框上方按实验限定回答范围，回答标注来源并可跳转到对应步骤核对</li>
           <li>实验数据与记录：服务端持久化，健康度评分与四级预警，支持同类型历史批次趋势对比、报告打印／导出与记录删除</li>
           <li>导航与外观：侧边栏收起为窄栏（图标 + 短名），点导航图标展开、展开时正文覆盖遮罩、点遮罩收起；电脑半屏与手机下固定为窄图标栏、不展开也不弹遮罩；字号四档、五种背景颜色、夜间模式与跟随系统，偏好不写入浏览器存储</li>

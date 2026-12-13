@@ -14,6 +14,7 @@ const PROTOCOL_KB = require('./lib/protocol-knowledge');
 const QA = require('./lib/qa-engine');
 const analyzer = require('./lib/analyzer');
 const store = require('./lib/store');
+const CELL_ATLAS = require('./lib/cell-atlas');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -28,13 +29,18 @@ const MIME = {
   '.ico': 'image/x-icon'
 };
 
+/**
+ * 统一响应。
+ * 注意：这里刻意不返回 Access-Control-Allow-Origin。本服务与前端同源部署，
+ * 若放开为 *，任意第三方页面都能跨站读取记录列表并调用 DELETE 清空数据（CSRF）。
+ */
 function send(res, status, data, type) {
   res.writeHead(status, {
     'Content-Type': type || 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type'
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Referrer-Policy': 'same-origin'
   });
   res.end(typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data));
 }
@@ -42,11 +48,18 @@ function send(res, status, data, type) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let body = '';
+    let tooLarge = false;
+    const LIMIT = 2 * 1024 * 1024;
+    // 必须显式按 utf8 解码：直接 += chunk 时，多字节汉字可能被 chunk 边界截断，
+    // 造成 JSON 解析失败（小概率、难复现）
+    req.setEncoding('utf8');
     req.on('data', c => {
+      if (tooLarge) return;                // 超限后继续排空请求体，保证能正常返回 400
       body += c;
-      if (body.length > 2 * 1024 * 1024) { reject(new Error('请求体过大')); req.destroy(); }
+      if (body.length > LIMIT) { tooLarge = true; body = ''; }
     });
     req.on('end', () => {
+      if (tooLarge) return reject(new Error('请求体过大'));
       try { resolve(body ? JSON.parse(body) : {}); } catch (e) { reject(new Error('JSON 解析失败')); }
     });
     req.on('error', reject);
@@ -54,9 +67,16 @@ function readBody(req) {
 }
 
 function serveStatic(req, res, pathname) {
-  let rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
+  let rel;
+  try {
+    rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
+  } catch (e) {
+    return send(res, 400, { error: '请求路径编码不合法' });
+  }
+  // 含 NUL 字节的路径在部分平台会截断文件名，直接拒绝
+  if (rel.includes('\0')) return send(res, 400, { error: '请求路径不合法' });
   const full = path.join(PUBLIC_DIR, rel);
-  if (!full.startsWith(PUBLIC_DIR)) return send(res, 403, { error: 'Forbidden' });
+  if (!full.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, { error: 'Forbidden' });
   fs.readFile(full, (err, data) => {
     if (err) {
       // 浏览器默认会请求 /favicon.ico，直接回落到 png 图标，避免 404
@@ -77,23 +97,66 @@ function serveFile(res, full) {
   });
 }
 
-/** 校验实验指标：数值型不得为负、不得为 NaN/Infinity；返回错误文案或 null */
-function validateMetrics(type, metrics) {
+/** 单字段长度上限，避免超长字符串撑大存储与列表渲染 */
+const FIELD_LIMITS = { title: 120, batch: 40, operator: 40, objective: 600, observations: 4000 };
+
+/**
+ * 校验并清洗实验指标：
+ * - 空串 / null / undefined / 布尔 一律视为「未填写」直接丢弃。
+ *   否则 Number('') === 0、Number(null) === 0 会把"没填"当成 0 参与诊断，
+ *   凭空产生「指标严重偏低」的假警报。
+ * - 数值型必须为有限非负数，单指标重复值不超过 20 个。
+ * - 枚举型必须落在该指标声明的选项内。
+ * 返回 { error } 或 { metrics }（只含该实验类型声明的指标，杜绝任意字段写入）。
+ */
+function sanitizeMetrics(type, metrics) {
   const def = KB.getExperimentType(type);
-  if (!def) return '无效的实验类型';
-  if (!metrics || typeof metrics !== 'object') return null;
+  if (!def) return { error: '无效的实验类型' };
+  const out = {};
+  if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) return { metrics: out };
+
   for (const m of def.metrics) {
-    if (m.type === 'enum') continue;
     if (!(m.key in metrics)) continue;
     const raw = metrics[m.key];
-    const arr = Array.isArray(raw) ? raw : [raw];
-    if (!arr.length) continue;
-    for (const v of arr) {
-      const n = Number(v);
-      if (!Number.isFinite(n)) return `${m.label} 不是有效数值`;
-      if (n < 0) return `${m.label} 不能为负数（当前 ${n}）`;
+    if (raw === null || raw === undefined) continue;
+
+    if (m.type === 'enum') {
+      const s = String(raw).trim();
+      if (!s) continue;
+      const options = m.options || [];
+      if (options.length && !options.includes(s)) {
+        return { error: `${m.label} 只能填写：${options.join(' / ')}` };
+      }
+      out[m.key] = s;
+      continue;
     }
+
+    const arr = Array.isArray(raw) ? raw : [raw];
+    if (arr.length > 20) return { error: `${m.label} 重复值过多（最多 20 个）` };
+    const nums = [];
+    for (const v of arr) {
+      if (v === null || v === undefined) continue;
+      if (typeof v === 'boolean') return { error: `${m.label} 不是有效数值` };
+      if (typeof v === 'string' && !v.trim()) continue;
+      const n = Number(v);
+      if (!Number.isFinite(n)) return { error: `${m.label} 不是有效数值` };
+      if (n < 0) return { error: `${m.label} 不能为负数（当前 ${n}）` };
+      nums.push(n);
+    }
+    if (nums.length) out[m.key] = nums;
   }
+  return { metrics: out };
+}
+
+/** 校验并截断通用文本字段，返回错误文案或 null */
+function checkFields(body) {
+  for (const [key, max] of Object.entries(FIELD_LIMITS)) {
+    const v = body[key];
+    if (v == null) continue;
+    if (typeof v !== 'string') return `${key} 格式不正确`;
+    if (v.length > max) return `「${key}」超出长度上限（${max} 字）`;
+  }
+  if (body.date != null && typeof body.date !== 'string') return '日期格式不正确';
   return null;
 }
 
@@ -128,6 +191,22 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, QA.suggestions());
     }
 
+    // 细胞图鉴：常用细胞系的形态、培养类型、传代时机与操作要点
+    if (p === '/api/cells' && req.method === 'GET') {
+      return send(res, 200, { cells: CELL_ATLAS.CELLS, groups: CELL_ATLAS.ADHERENCE_GROUPS });
+    }
+
+    if (p === '/api/cells/meta' && req.method === 'GET') {
+      return send(res, 200, { total: CELL_ATLAS.CELLS.length, groups: CELL_ATLAS.ADHERENCE_GROUPS });
+    }
+
+    if (p.startsWith('/api/cells/') && req.method === 'GET') {
+      const id = decodeURIComponent(p.split('/').pop());
+      const cell = CELL_ATLAS.CELLS.find(x => x.id === id);
+      if (!cell) return send(res, 404, { error: '未收录该细胞' });
+      return send(res, 200, { cell });
+    }
+
     if (p === '/api/qa' && req.method === 'POST') {
       const body = await readBody(req);
       const question = String(body.question || '').trim();
@@ -149,10 +228,13 @@ const server = http.createServer(async (req, res) => {
       if (!String(body.title || '').trim()) {
         return send(res, 400, { error: '请填写实验标题' });
       }
-      const metricErr = validateMetrics(body.type, body.metrics);
+      const fieldErr = checkFields(body);
+      if (fieldErr) return send(res, 400, { error: fieldErr });
+      const { metrics, error: metricErr } = sanitizeMetrics(body.type, body.metrics);
       if (metricErr) return send(res, 400, { error: metricErr });
-      const analysis = analyzer.analyze(body, store.history(body.type, null));
-      const rec = store.create({ ...body, analysis });
+      const payload = { ...body, metrics, title: String(body.title).trim() };
+      const analysis = analyzer.analyze(payload, store.history(body.type, null));
+      const rec = store.create({ ...payload, analysis });
       return send(res, 201, { record: rec, analysis });
     }
 
@@ -174,10 +256,12 @@ const server = http.createServer(async (req, res) => {
       if (!body.type || !KB.getExperimentType(body.type)) {
         return send(res, 400, { error: '无效的实验类型' });
       }
-      const metricErr = validateMetrics(body.type, body.metrics);
+      const fieldErr = checkFields(body);
+      if (fieldErr) return send(res, 400, { error: fieldErr });
+      const { metrics, error: metricErr } = sanitizeMetrics(body.type, body.metrics);
       if (metricErr) return send(res, 400, { error: metricErr });
       const history = store.history(body.type, body.excludeId || null);
-      const analysis = analyzer.analyze(body, history);
+      const analysis = analyzer.analyze({ ...body, metrics }, history);
       return send(res, 200, { analysis });
     }
 
@@ -201,7 +285,13 @@ const server = http.createServer(async (req, res) => {
     // ---------- 静态资源 ----------
     return serveStatic(req, res, p);
   } catch (e) {
-    return send(res, 500, { error: e.message || '服务器内部错误' });
+    // 已知的请求类错误（请求体过大、JSON 解析失败）回 400；
+    // 其余异常只写服务端日志，不把内部堆栈/路径回显给客户端
+    if (e && (e.message === '请求体过大' || e.message === 'JSON 解析失败')) {
+      return send(res, 400, { error: e.message });
+    }
+    console.error('[server] 未处理异常:', e);
+    return send(res, 500, { error: '服务器内部错误，请稍后重试' });
   }
 });
 

@@ -22,6 +22,25 @@ function toast(msg) {
   clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 2600);
 }
 
+/** 当前表单是否承载着一条历史记录（用于提示"保存会新建而非覆盖"） */
+let viewingId = null;
+function clearViewing() {
+  viewingId = null;
+  const banner = $('#viewingBanner');
+  if (banner) banner.hidden = true;
+  const btn = $('#saveBtn');
+  if (btn) btn.textContent = '保存并分析';
+}
+function markViewing(record) {
+  viewingId = record.id;
+  const banner = $('#viewingBanner');
+  const name = $('#viewingTitle');
+  if (name) name.textContent = '「' + (record.title || '未命名实验') + '」';
+  if (banner) banner.hidden = false;
+  const btn = $('#saveBtn');
+  if (btn) btn.textContent = '另存为新记录';
+}
+
 function switchView(view) {
   const prevActive = document.querySelector('.view.active');
   $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === view));
@@ -33,18 +52,21 @@ function switchView(view) {
     records: ['实验记录', '全部历史实验与分析结果'],
     protocol: ['实验知识库', '标准操作步骤 · 作用说明 · 易错点提示'],
     operations: ['实验操作库', '基本实验操作与常用仪器的规范操作图解'],
+    cells: ['细胞图鉴', '常用细胞系的形态、培养类型与传代要点'],
     qa: ['实验问答', '问实验细节、参数与疑惑，回答均标注知识来源'],
     settings: ['设置', '外观与阅读偏好：字号大小、背景颜色与夜间模式'],
     about: ['说明', '系统能力、数据架构与使用说明']
   };
   $('#viewTitle').textContent = titles[view][0];
   $('#viewSub').textContent = titles[view][1];
+  if (view === 'new') clearViewing();
   if (view === 'dashboard') loadDashboard();
   if (view === 'records') loadRecords();
   if (view === 'protocol') loadProtocolList();
   if (view === 'qa') initQa();
   if (view === 'settings') applyUi();
   if (view === 'operations') renderOperations();
+  if (view === 'cells') renderCellAtlas();
   // 切换视图时回到页面顶部，避免沿用上一页的滚动位置
   if (!prevActive || prevActive.id !== 'view-' + view) window.scrollTo(0, 0);
 }
@@ -459,13 +481,21 @@ $('#analysisForm').addEventListener('submit', async e => {
   if (payload.errors && payload.errors.length) return toast(payload.errors[0]);
   const cs = coreMetricStats(payload);
   if (cs.total && cs.filled === 0) return toast('请至少填写一项关键指标：' + cs.missing.slice(0, 3).join('、'));
+  // 防重复提交：连点或回车重复触发会写入两条相同记录
+  const btn = e.target.querySelector('button[type="submit"]');
+  if (btn && btn.disabled) return;
+  if (btn) { btn.disabled = true; btn.dataset.label = btn.textContent; btn.textContent = '保存中…'; }
   try {
     const { errors, ...body } = payload;
     const { analysis } = await api('/api/experiments', { method: 'POST', body });
     renderAnalysis(analysis, true);
+    clearViewing();
     toast('已保存到服务端并生成分析');
     $('#analysisResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (err) { toast(err.message); }
+  finally {
+    if (btn) { btn.disabled = false; btn.textContent = btn.dataset.label || '保存并分析'; }
+  }
 });
 
 function renderAnalysis(a, saved) {
@@ -538,7 +568,7 @@ async function loadDashboard() {
     recent.innerHTML = data.records.slice(0, 8).map(r => {
       const a = r.analysis || {};
       const risk = a.riskLevel || { key: 'low', label: '低' };
-      return `<div class="recent-item" data-id="${r.id}">
+      return `<div class="recent-item" data-id="${esc(r.id)}">
         <div class="recent-main"><div class="recent-title">${esc(r.title)}</div>
         <div class="recent-meta">${esc(a.typeName || r.type)} · ${esc(r.batch || '无批号')} · ${esc(r.date)} <span class="badge ${riskClass(risk.key)}">${esc(risk.label)}</span></div></div>
         <div class="recent-score">${a.healthScore != null ? a.healthScore : '—'}</div>
@@ -561,7 +591,7 @@ async function loadRecords() {
   if (!data.records.length) { list.innerHTML = '<div class="empty">暂无实验记录</div>'; return; }
   list.innerHTML = data.records.map(r => {
     const a = r.analysis || {}, risk = a.riskLevel || { key: 'low', label: '低' };
-    return `<div class="record-item" data-id="${r.id}">
+    return `<div class="record-item" data-id="${esc(r.id)}">
       <div class="record-top"><div><div class="record-title">${esc(r.title)}</div>
       <div class="record-meta">${esc(a.typeName || r.type)} · 批号 ${esc(r.batch || '—')} · ${esc(r.date)} · 操作人 ${esc(r.operator || '—')} · 疑似问题 ${a.findings ? a.findings.length : 0} 项</div></div>
       <div class="record-side">
@@ -603,9 +633,19 @@ async function openRecord(id) {
     el.value = m.type === 'enum' ? record.metrics[m.key] : (Array.isArray(record.metrics[m.key]) ? record.metrics[m.key].join(', ') : record.metrics[m.key]);
   }
   expandOptionalIfFilled();
+  markViewing(record);
   if (record.analysis) renderAnalysis(record.analysis, true);
   $('#analysisResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
+
+$('#viewingClear').addEventListener('click', () => {
+  $('#analysisForm').reset();
+  setTypeSelection('');
+  renderMetricFields('');
+  clearViewing();
+  $('#analysisResult').style.display = 'none';
+  $('#analysisResult').innerHTML = '';
+});
 
 $('#refreshDash').addEventListener('click', loadDashboard);
 $('#refreshRecords').addEventListener('click', loadRecords);
@@ -1185,4 +1225,186 @@ $('#qaClear').addEventListener('click', () => {
     switchView('qa');
     loadDashboard().catch(() => {});
   } catch (e) { toast('初始化失败：' + e.message); }
+})();
+
+/* ===== 细胞图鉴 =====
+ * 按培养方式（贴壁 / 悬浮 / 半贴壁）与用途收录常用细胞系，
+ * 每张卡片给出镜下形态与传代时机，点开为完整知识卡。
+ */
+const cellState = { cells: [], groups: [], group: '', keyword: '', loaded: false };
+
+function adherenceFamily(a) {
+  const s = String(a || '');
+  if (s.includes('悬浮') && s.includes('贴壁')) return '半贴壁 / 悬浮';
+  if (s.includes('悬浮')) return '悬浮';
+  return '贴壁';
+}
+function cellTagClass(family) {
+  return family === '悬浮' ? 'susp' : (family === '半贴壁 / 悬浮' ? 'mixed' : 'adh');
+}
+
+async function loadCellData() {
+  if (cellState.loaded) return;
+  const data = await api('/api/cells');
+  cellState.cells = data.cells || [];
+  cellState.groups = data.groups || ['贴壁', '悬浮', '半贴壁 / 悬浮'];
+  cellState.loaded = true;
+}
+
+function renderCellFilters() {
+  const box = $('#cellFilters');
+  if (!box) return;
+  const items = [{ label: '全部', value: '' }, ...cellState.groups.map(g => ({ label: g, value: g }))];
+  box.innerHTML = items.map(it => {
+    const n = it.value ? cellState.cells.filter(c => adherenceFamily(c.adherence) === it.value).length : cellState.cells.length;
+    return `<button type="button" class="cell-filter${cellState.group === it.value ? ' active' : ''}" data-group="${esc(it.value)}">${esc(it.label)}<span class="cell-filter-n">${n}</span></button>`;
+  }).join('');
+}
+
+function cellMatches(c) {
+  if (cellState.group && adherenceFamily(c.adherence) !== cellState.group) return false;
+  const kw = cellState.keyword.trim().toLowerCase();
+  if (!kw) return true;
+  const hay = [c.name, c.alias, c.cn, c.species, c.tissue, c.shape, (c.uses || []).join(' '), c.medium]
+    .join(' ').toLowerCase();
+  return hay.includes(kw);
+}
+
+function renderCellGrid() {
+  const box = $('#cellGrid');
+  if (!box) return;
+  const list = cellState.cells.filter(cellMatches);
+  const hint = $('#cellCountHint');
+  if (hint) {
+    hint.textContent = `共 ${cellState.cells.length} 个细胞系` +
+      (cellState.group ? ` · ${cellState.group} ${list.length} 个` : '') +
+      (cellState.keyword ? ` · 命中 ${list.length} 个` : '');
+  }
+  if (!list.length) {
+    box.innerHTML = '<div class="empty">没有匹配的细胞，换个关键词或切换培养方式试试。</div>';
+    return;
+  }
+  box.innerHTML = list.map(c => {
+    const fam = adherenceFamily(c.adherence);
+    return `<button type="button" class="cell-card" data-cell="${esc(c.id)}" aria-label="查看 ${esc(c.name)} 细胞知识卡">
+      <div class="cell-card-top">
+        <span class="cell-card-name">${esc(c.name)}</span>
+        <span class="cell-tag ${cellTagClass(fam)}">${esc(fam)}</span>
+      </div>
+      <div class="cell-card-alias">${esc(c.alias || '')}</div>
+      <div class="cell-card-cn">${esc(c.cn)}</div>
+      <div class="cell-card-line"><span class="cell-card-label">镜下</span><span>${esc(c.shape)}</span></div>
+      <div class="cell-card-line"><span class="cell-card-label">传代</span><span>${esc(c.confluence)} 汇合 · ${esc(c.split)}</span></div>
+      <div class="cell-card-foot">
+        <span>${esc(c.species.split(' ')[0])} · ${esc(c.bsl)}</span>
+        <span class="cell-card-more">知识卡 →</span>
+      </div>
+    </button>`;
+  }).join('');
+}
+
+async function renderCellAtlas() {
+  const box = $('#cellGrid');
+  try {
+    await loadCellData();
+  } catch (e) {
+    if (box) box.innerHTML = `<div class="empty">细胞图鉴载入失败：${esc(e.message)}</div>`;
+    return;
+  }
+  renderCellFilters();
+  renderCellGrid();
+}
+
+function cellField(label, value) {
+  if (!value) return '';
+  return `<div class="cell-field"><div class="cell-field-label">${esc(label)}</div><div class="cell-field-value">${esc(value)}</div></div>`;
+}
+
+function cellDetailHtml(c) {
+  const fam = adherenceFamily(c.adherence);
+  const uses = (c.uses || []).map(u => `<span class="cell-use">${esc(u)}</span>`).join('');
+  return `<div class="op-modal-card cell-modal-card" role="dialog" aria-modal="true" aria-label="${esc(c.name)} 细胞知识卡">
+    <button type="button" class="op-modal-close" data-cell-close aria-label="关闭">×</button>
+    <div class="cell-modal-head">
+      <div>
+        <div class="cell-modal-name">${esc(c.name)}<span class="cell-tag ${cellTagClass(fam)}">${esc(fam)}</span></div>
+        <div class="cell-modal-alias">${esc(c.alias || '')}</div>
+        <div class="cell-modal-cn">${esc(c.cn)}</div>
+      </div>
+    </div>
+    <div class="cell-modal-body">
+      <div class="cell-fields">
+        ${cellField('种属', c.species)}
+        ${cellField('组织来源', c.tissue)}
+        ${cellField('细胞类型', c.kind)}
+        ${cellField('镜下形态', c.shape)}
+        ${cellField('传代时机', c.confluence + ' 汇合')}
+        ${cellField('传代比例', c.split)}
+        ${cellField('消化条件', c.enzyme)}
+        ${cellField('培养基', c.medium)}
+        ${cellField('倍增时间', c.doubling)}
+        ${cellField('生物安全', c.bsl)}
+      </div>
+      <div class="cell-section">形态特性</div>
+      <p class="cell-text">${esc(c.features)}</p>
+      <div class="cell-section">典型用途</div>
+      <div class="cell-uses">${uses}</div>
+      <div class="op-tip"><strong>操作注意</strong>${esc(c.notes)}</div>
+      <p class="cell-disclaimer">以上为公开细胞库（ATCC / ECACC / DSMZ / 中科院细胞库）说明书与通用培养手册的常规参考值，实际传代比例与消化时间以本实验室 SOP 与该细胞株证明文件为准。</p>
+    </div>
+  </div>`;
+}
+
+function openCellDetail(id) {
+  const c = cellState.cells.find(x => x.id === id);
+  if (!c) return;
+  let modal = document.getElementById('cellModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'cellModal';
+    modal.className = 'op-modal';
+    modal.hidden = true;
+    document.body.appendChild(modal);
+  }
+  modal.innerHTML = '<div class="op-modal-mask" data-cell-close></div>' + cellDetailHtml(c);
+  modal.hidden = false;
+  document.body.classList.add('op-modal-open');
+  modal.querySelector('.op-modal-close')?.focus();
+
+  const close = () => {
+    modal.hidden = true;
+    document.body.classList.remove('op-modal-open');
+    document.removeEventListener('keydown', onKey);
+    const card = document.querySelector(`.cell-card[data-cell="${id}"]`);
+    if (card) card.focus();
+  };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  modal.addEventListener('click', e => { if (e.target.closest('[data-cell-close]')) close(); });
+  document.addEventListener('keydown', onKey);
+}
+
+document.addEventListener('click', e => {
+  const filter = e.target.closest && e.target.closest('.cell-filter');
+  if (filter) {
+    cellState.group = filter.dataset.group || '';
+    renderCellFilters();
+    renderCellGrid();
+    return;
+  }
+  const card = e.target.closest && e.target.closest('.cell-card[data-cell]');
+  if (card) openCellDetail(card.dataset.cell);
+});
+
+document.addEventListener('keydown', e => {
+  const card = e.target.closest && e.target.closest('.cell-card[data-cell]');
+  if (card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openCellDetail(card.dataset.cell); }
+});
+
+(() => {
+  const search = document.getElementById('cellSearch');
+  if (!search) return;
+  search.addEventListener('input', () => {
+    cellState.keyword = search.value || '';
+    renderCellGrid();
+  });
 })();

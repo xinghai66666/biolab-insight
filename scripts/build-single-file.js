@@ -22,6 +22,7 @@ const KB = require(path.join(ROOT, 'lib/knowledge-base'));
 const { PROTOCOLS } = require(path.join(ROOT, 'lib/protocol-knowledge'));
 const { REAGENTS } = require(path.join(ROOT, 'lib/reagent-glossary'));
 const seedDb = JSON.parse(read(path.join(ROOT, 'data/experiments.json')));
+const { CELLS, ADHERENCE_GROUPS } = require(path.join(ROOT, 'lib/cell-atlas'));
 
 const DATA = {
   KB: {
@@ -31,6 +32,8 @@ const DATA = {
   },
   PROTOCOLS,
   REAGENTS,
+  CELLS,
+  ADHERENCE_GROUPS,
   RECORDS: seedDb.records
 };
 
@@ -116,6 +119,37 @@ const localApi = `async function api(path, opts = {}) {
   }
   function newId() { return 'exp_' + Date.now().toString(36) + '_' + Math.random().toString(16).slice(2, 10); }
 
+  // 与服务端 sanitizeMetrics 保持一致：空串/null 视为未填，负数/非数字直接拒绝，
+  // 只保留该实验类型声明过的指标，避免两版对同一输入给出不同结论
+  function cleanMetrics(type, metrics) {
+    const def = SINGLE_DATA.KB.EXPERIMENT_TYPES[type];
+    const out = {};
+    if (!metrics || typeof metrics !== 'object') return out;
+    for (const m of def.metrics) {
+      if (!(m.key in metrics)) continue;
+      const raw = metrics[m.key];
+      if (raw === null || raw === undefined) continue;
+      if (m.type === 'enum') {
+        const sv = String(raw).trim();
+        if (sv) out[m.key] = sv;
+        continue;
+      }
+      const arr = Array.isArray(raw) ? raw : [raw];
+      if (arr.length > 20) throw new Error('指标「' + m.label + '」重复值过多（最多 20 个）');
+      const nums = [];
+      for (const v of arr) {
+        if (v === null || v === undefined) continue;
+        if (typeof v === 'string' && !v.trim()) continue;
+        const n = Number(v);
+        if (!Number.isFinite(n)) throw new Error('指标「' + m.label + '」不是有效数值');
+        if (n < 0) throw new Error('指标「' + m.label + '」不能为负数');
+        nums.push(n);
+      }
+      if (nums.length) out[m.key] = nums;
+    }
+    return out;
+  }
+
   // 模拟网络延迟，保持与线上版本一致的加载体验
   await new Promise(r => setTimeout(r, 30));
 
@@ -130,6 +164,18 @@ const localApi = `async function api(path, opts = {}) {
     const p = SINGLE_DATA.PROTOCOLS.find(x => x.id === id);
     if (!p) fail(404, '知识库条目不存在');
     return { protocol: { ...clone(p), reagents: SINGLE_DATA.REAGENTS } };
+  }
+  if (pathname === '/api/cells' && method === 'GET') {
+    return { cells: SINGLE_DATA.CELLS, groups: SINGLE_DATA.ADHERENCE_GROUPS };
+  }
+  if (pathname === '/api/cells/meta' && method === 'GET') {
+    return { total: SINGLE_DATA.CELLS.length, groups: SINGLE_DATA.ADHERENCE_GROUPS };
+  }
+  if (pathname.startsWith('/api/cells/') && method === 'GET') {
+    const cid = decodeURIComponent(pathname.split('/').pop());
+    const cell = SINGLE_DATA.CELLS.find(x => x.id === cid);
+    if (!cell) fail(404, '未收录该细胞');
+    return { cell };
   }
   if (pathname === '/api/qa/suggestions' && method === 'GET') {
     return QA_ENGINE.suggestions();
@@ -148,10 +194,14 @@ const localApi = `async function api(path, opts = {}) {
   }
   if (pathname === '/api/experiments' && method === 'POST') {
     if (!body.type || !SINGLE_DATA.KB.EXPERIMENT_TYPES[body.type]) fail(400, '无效的实验类型');
-    const analysis = analyzeRecord(body, history(body.type, null));
-    const rec = { id: newId(), type: body.type, title: body.title || '未命名实验', batch: body.batch || '',
-      date: body.date || new Date().toISOString().slice(0, 10), operator: body.operator || '',
-      objective: body.objective || '', metrics: body.metrics || {}, observations: body.observations || '',
+    if (!String(body.title || '').trim()) fail(400, '请填写实验标题');
+    let metrics;
+    try { metrics = cleanMetrics(body.type, body.metrics); } catch (e) { fail(400, e.message); }
+    const clean = { ...body, metrics, title: String(body.title).trim() };
+    const analysis = analyzeRecord(clean, history(body.type, null));
+    const rec = { id: newId(), type: clean.type, title: clean.title, batch: clean.batch || '',
+      date: clean.date || new Date().toISOString().slice(0, 10), operator: clean.operator || '',
+      objective: clean.objective || '', metrics: metrics || {}, observations: clean.observations || '',
       createdAt: new Date().toISOString(), analysis };
     db.records.unshift(rec);
     return { record: summary(rec), analysis };
@@ -171,7 +221,9 @@ const localApi = `async function api(path, opts = {}) {
   }
   if (pathname === '/api/analyze' && method === 'POST') {
     if (!body.type || !SINGLE_DATA.KB.EXPERIMENT_TYPES[body.type]) fail(400, '无效的实验类型');
-    return { analysis: analyzeRecord(body, history(body.type, body.excludeId || null)) };
+    let metrics;
+    try { metrics = cleanMetrics(body.type, body.metrics); } catch (e) { fail(400, e.message); }
+    return { analysis: analyzeRecord({ ...body, metrics }, history(body.type, body.excludeId || null)) };
   }
   if (pathname === '/api/stats' && method === 'GET') return stats();
   if (pathname === '/api/seed' && method === 'POST') {
