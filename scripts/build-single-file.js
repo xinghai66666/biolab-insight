@@ -22,6 +22,7 @@ const KB = require(path.join(ROOT, 'lib/knowledge-base'));
 const { PROTOCOLS } = require(path.join(ROOT, 'lib/protocol-knowledge'));
 const { REAGENTS } = require(path.join(ROOT, 'lib/reagent-glossary'));
 const { CELLS, ADHERENCE_GROUPS } = require(path.join(ROOT, 'lib/cell-atlas'));
+const { MICROBES, MICROBE_GROUPS, OXYGEN_GROUPS } = require(path.join(ROOT, 'lib/microbe-atlas'));
 const seedAnalyzer = require(path.join(ROOT, 'lib/analyzer'));
 const seedSamples = require(path.join(ROOT, 'lib/seed-data'));
 
@@ -51,6 +52,9 @@ const DATA = {
   REAGENTS,
   CELLS,
   ADHERENCE_GROUPS,
+  MICROBES,
+  MICROBE_GROUPS,
+  OXYGEN_GROUPS,
   RECORDS
 };
 
@@ -228,6 +232,26 @@ const localApi = `async function api(path, opts = {}) {
     const cell = SINGLE_DATA.CELLS.find(x => x.id === cid);
     if (!cell) fail(404, '未收录该细胞');
     return { cell };
+  }
+  if (pathname === '/api/microbes' && method === 'GET') {
+    return {
+      microbes: SINGLE_DATA.MICROBES,
+      groups: SINGLE_DATA.MICROBE_GROUPS,
+      oxygenGroups: SINGLE_DATA.OXYGEN_GROUPS
+    };
+  }
+  if (pathname === '/api/microbes/meta' && method === 'GET') {
+    return {
+      total: SINGLE_DATA.MICROBES.length,
+      groups: SINGLE_DATA.MICROBE_GROUPS,
+      oxygenGroups: SINGLE_DATA.OXYGEN_GROUPS
+    };
+  }
+  if (pathname.startsWith('/api/microbes/') && method === 'GET') {
+    const mid = decodeURIComponent(pathname.split('/').pop());
+    const microbe = SINGLE_DATA.MICROBES.find(x => x.id === mid);
+    if (!microbe) fail(404, '未收录该菌种');
+    return { microbe };
   }
   if (pathname === '/api/qa/suggestions' && method === 'GET') {
     return QA_ENGINE.suggestions();

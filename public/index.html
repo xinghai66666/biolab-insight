@@ -26,6 +26,7 @@
       <button class="nav-item" data-view="protocol" title="实验知识库"><span class="nav-ico">▤</span><span class="nav-label">实验知识库</span></button>
       <button class="nav-item" data-view="operations" title="实验操作库"><span class="nav-ico">⚒</span><span class="nav-label">实验操作库</span></button>
       <button class="nav-item" data-view="cells" title="细胞图鉴"><span class="nav-ico">◈</span><span class="nav-label">细胞图鉴</span></button>
+      <button class="nav-item" data-view="microbes" title="菌种图鉴"><span class="nav-ico">⬡</span><span class="nav-label">菌种图鉴</span></button>
       <button class="nav-item" data-view="about" title="说明"><span class="nav-ico">ⓘ</span><span class="nav-label">说明</span></button>
       <button class="nav-item" data-view="settings" title="设置"><span class="nav-ico">⚙</span><span class="nav-label">设置</span></button>
     </nav>
@@ -185,6 +186,25 @@
       </div>
     </section>
 
+    <!-- 菌种图鉴 -->
+    <section class="view" id="view-microbes">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>常用菌种图鉴</h2>
+          <span class="head-hint" id="microbeCountHint">按细菌 / 真菌与需氧类型收录常用菌种</span>
+        </div>
+        <p class="muted">点开任一菌种可查看知识卡：分类、形态、革兰染色或细胞类型、需氧类型、发酵 / 代谢机制、主要产物、培养条件、典型用途与操作注意。工业上的“发酵”可以是有氧培养，生理学上的“发酵”才专指厌氧产能；具体参数以菌株说明书、本实验室 SOP 与机构风险评估为准。</p>
+        <div class="cell-toolbar microbe-toolbar">
+          <div class="microbe-filter-rows">
+            <div class="microbe-filter-row"><span class="microbe-filter-label">分类</span><div class="cell-filters" id="microbeGroupFilters"></div></div>
+            <div class="microbe-filter-row"><span class="microbe-filter-label">需氧</span><div class="cell-filters" id="microbeOxygenFilters"></div></div>
+          </div>
+          <input type="search" class="cell-search" id="microbeSearch" placeholder="搜索菌名、拉丁名、代谢产物…" maxlength="60" aria-label="搜索菌种">
+        </div>
+        <div class="cell-grid" id="microbeGrid"><div class="empty">正在载入菌种图鉴…</div></div>
+      </div>
+    </section>
+
     <!-- 实验问答 -->
     <section class="view active" id="view-qa">
       <div class="qa-layout">
@@ -286,6 +306,7 @@
           <li>实验知识库：104 个实验、819 个步骤，支持详细步骤折叠、试剂知识卡与 NanoDrop 读数解读；实验选择器支持按名称搜索与分类浏览</li>
           <li>实验操作库：12 张操作卡片，配图采用 Wikimedia Commons 的真实仪器与操作照片（移液加样、离心、涡旋、PCR 配液、电泳、无菌操作、NanoDrop、离心机、PCR 仪、酶标仪、pH 计、电子天平）；点击卡片可展开操作图解与分步流程</li>
           <li>细胞图鉴：21 个常用细胞系（293T、NIH/3T3、HeLa、A549、CHO-K1/CHO-S、HEK293F、Vero、MDCK、Jurkat、K562、RAW 264.7、hMSC、iPSC、HUVEC、Sf9 等），按贴壁/悬浮/半贴壁筛选与关键词搜索，每张知识卡给出种属与组织来源、镜下形态、传代时机（汇合度）与比例、消化条件、培养基、倍增时间、生物安全等级与操作注意</li>
+          <li>菌种图鉴：18 个常用细菌与真菌（10 个细菌、8 个真菌），按细菌/真菌及专性需氧/兼性厌氧/专性厌氧筛选与关键词搜索；每张知识卡给出形态、革兰染色或细胞类型、需氧类型、发酵或代谢机制、主要产物、培养条件、典型用途与操作注意</li>
           <li>实验问答（系统首页）：自然语言提问，可在对话框上方按实验限定回答范围，回答标注来源并可跳转到对应步骤核对</li>
           <li>实验数据与记录：服务端持久化，健康度评分与四级预警，支持同类型历史批次趋势对比、报告打印／导出与记录删除</li>
           <li>导航与外观：侧边栏收起为窄栏（图标 + 短名），点导航图标展开、展开时正文覆盖遮罩、点遮罩收起；电脑半屏与手机下固定为窄图标栏、不展开也不弹遮罩；字号四档、五种背景颜色、夜间模式与跟随系统，偏好不写入浏览器存储</li>

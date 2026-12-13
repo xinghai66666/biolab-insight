@@ -15,6 +15,7 @@ const QA = require('./lib/qa-engine');
 const analyzer = require('./lib/analyzer');
 const store = require('./lib/store');
 const CELL_ATLAS = require('./lib/cell-atlas');
+const MICROBE_ATLAS = require('./lib/microbe-atlas');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -245,6 +246,30 @@ const server = http.createServer(async (req, res) => {
       const cell = CELL_ATLAS.CELLS.find(x => x.id === id);
       if (!cell) return send(res, 404, { error: '未收录该细胞' });
       return send(res, 200, { cell });
+    }
+
+    // 菌种图鉴：按细菌/真菌分类，提供需氧类型与发酵代谢机制
+    if (p === '/api/microbes' && req.method === 'GET') {
+      return send(res, 200, {
+        microbes: MICROBE_ATLAS.MICROBES,
+        groups: MICROBE_ATLAS.MICROBE_GROUPS,
+        oxygenGroups: MICROBE_ATLAS.OXYGEN_GROUPS
+      });
+    }
+
+    if (p === '/api/microbes/meta' && req.method === 'GET') {
+      return send(res, 200, {
+        total: MICROBE_ATLAS.MICROBES.length,
+        groups: MICROBE_ATLAS.MICROBE_GROUPS,
+        oxygenGroups: MICROBE_ATLAS.OXYGEN_GROUPS
+      });
+    }
+
+    if (p.startsWith('/api/microbes/') && req.method === 'GET') {
+      const id = decodeURIComponent(p.split('/').pop());
+      const microbe = MICROBE_ATLAS.MICROBES.find(x => x.id === id);
+      if (!microbe) return send(res, 404, { error: '未收录该菌种' });
+      return send(res, 200, { microbe });
     }
 
     if (p === '/api/qa' && req.method === 'POST') {

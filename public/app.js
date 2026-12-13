@@ -59,6 +59,7 @@ function switchView(view) {
     protocol: ['实验知识库', '标准操作步骤 · 作用说明 · 易错点提示'],
     operations: ['实验操作库', '基本实验操作与常用仪器的规范操作图解'],
     cells: ['细胞图鉴', '常用细胞系的形态、培养类型与传代要点'],
+    microbes: ['菌种图鉴', '常用细菌与真菌的分类、需氧类型与发酵代谢机制'],
     qa: ['实验问答', '问实验细节、参数与疑惑，回答均标注知识来源'],
     settings: ['设置', '外观与阅读偏好：字号大小、背景颜色与夜间模式'],
     about: ['说明', '系统能力、数据架构与使用说明']
@@ -73,12 +74,13 @@ function switchView(view) {
   if (view === 'settings') applyUi();
   if (view === 'operations') renderOperations();
   if (view === 'cells') renderCellAtlas();
+  if (view === 'microbes') renderMicrobeAtlas();
   // 切换视图时回到页面顶部，避免沿用上一页的滚动位置
   if (!prevActive || prevActive.id !== 'view-' + view) window.scrollTo(0, 0);
 }
 
 // 折叠态在图标后显示短名称，避免只剩图标难以辨认
-const NAV_SHORT = { qa: '问答', dashboard: '数据', new: '分析', records: '记录', protocol: '知识', operations: '操作', about: '说明', settings: '设置' };
+const NAV_SHORT = { qa: '问答', dashboard: '数据', new: '分析', records: '记录', protocol: '知识', operations: '操作', cells: '细胞', microbes: '菌种', about: '说明', settings: '设置' };
 $$('.nav-item').forEach(b => {
   const short = document.createElement('span');
   short.className = 'nav-short';
@@ -1437,7 +1439,7 @@ function openCellDetail(id) {
 
 document.addEventListener('click', e => {
   const filter = e.target.closest && e.target.closest('.cell-filter');
-  if (filter) {
+  if (filter && !filter.hasAttribute('data-microbe-filter')) {
     cellState.group = filter.dataset.group || '';
     renderCellFilters();
     renderCellGrid();
@@ -1458,5 +1460,201 @@ document.addEventListener('keydown', e => {
   search.addEventListener('input', () => {
     cellState.keyword = search.value || '';
     renderCellGrid();
+  });
+})();
+
+/* ===== 菌种图鉴 =====
+ * 先按细菌 / 真菌分类，再按专性需氧 / 兼性厌氧 / 专性厌氧筛选；
+ * 每张卡片给出形态、需氧类型与发酵 / 代谢机制，点开为完整知识卡。
+ */
+const microbeState = {
+  microbes: [], groups: [], oxygenGroups: [],
+  group: '', oxygen: '', keyword: '', loaded: false
+};
+
+function microbeTagClass(group) {
+  return group === '真菌' ? 'fungi' : 'bacteria';
+}
+
+async function loadMicrobeData() {
+  if (microbeState.loaded) return;
+  const data = await api('/api/microbes');
+  microbeState.microbes = data.microbes || [];
+  microbeState.groups = data.groups || ['细菌', '真菌'];
+  microbeState.oxygenGroups = data.oxygenGroups || ['专性需氧', '兼性厌氧', '专性厌氧'];
+  microbeState.loaded = true;
+}
+
+function microbeMatches(m, override = {}) {
+  const group = override.group !== undefined ? override.group : microbeState.group;
+  const oxygen = override.oxygen !== undefined ? override.oxygen : microbeState.oxygen;
+  if (group && m.group !== group) return false;
+  if (oxygen && m.oxygenGroup !== oxygen) return false;
+  const kw = microbeState.keyword.trim().toLowerCase();
+  if (!kw) return true;
+  const hay = [
+    m.name, m.latin, m.group, m.subgroup, m.stain, m.oxygen,
+    m.shape, m.features, m.mechanism, m.products, m.medium, (m.uses || []).join(' '), m.notes
+  ].join(' ').toLowerCase();
+  return hay.includes(kw);
+}
+
+function microbeFilterButtons(kind, items, current, count) {
+  return items.map(it => `<button type="button" class="cell-filter microbe-filter${current === it.value ? ' active' : ''}" data-microbe-filter="${kind}" data-value="${esc(it.value)}" aria-pressed="${current === it.value}">${esc(it.label)}<span class="cell-filter-n">${count(it.value)}</span></button>`).join('');
+}
+
+function renderMicrobeFilters() {
+  const groupBox = $('#microbeGroupFilters');
+  const oxygenBox = $('#microbeOxygenFilters');
+  if (!groupBox || !oxygenBox) return;
+  const groupItems = [{ label: '全部', value: '' }, ...microbeState.groups.map(g => ({ label: g, value: g }))];
+  const oxygenItems = [{ label: '全部', value: '' }, ...microbeState.oxygenGroups.map(g => ({ label: g, value: g }))];
+  groupBox.innerHTML = microbeFilterButtons('group', groupItems, microbeState.group,
+    value => microbeState.microbes.filter(m => microbeMatches(m, { group: value })).length);
+  oxygenBox.innerHTML = microbeFilterButtons('oxygen', oxygenItems, microbeState.oxygen,
+    value => microbeState.microbes.filter(m => microbeMatches(m, { oxygen: value })).length);
+}
+
+function renderMicrobeGrid() {
+  const box = $('#microbeGrid');
+  if (!box) return;
+  const list = microbeState.microbes.filter(m => microbeMatches(m));
+  const hint = $('#microbeCountHint');
+  if (hint) {
+    hint.textContent = `共 ${microbeState.microbes.length} 个菌种` +
+      (microbeState.group ? ` · ${microbeState.group} ${list.length} 个` : '') +
+      (microbeState.oxygen ? ` · ${microbeState.oxygen} ${list.length} 个` : '') +
+      (microbeState.keyword ? ` · 命中 ${list.length} 个` : '');
+  }
+  if (!list.length) {
+    box.innerHTML = '<div class="empty">没有匹配的菌种，换个关键词或切换分类 / 需氧类型试试。</div>';
+    return;
+  }
+  box.innerHTML = list.map(m => `<button type="button" class="cell-card microbe-card" data-microbe="${esc(m.id)}" aria-label="查看 ${esc(m.name)} 菌种知识卡">
+    <div class="cell-card-top">
+      <span class="cell-card-name">${esc(m.name)}</span>
+      <span class="cell-tag microbe-tag ${microbeTagClass(m.group)}">${esc(m.group)}</span>
+    </div>
+    <div class="cell-card-alias microbe-latin">${esc(m.latin)}</div>
+    <div class="cell-card-cn">${esc(m.subgroup)}</div>
+    <div class="cell-card-line"><span class="cell-card-label">需氧</span><span>${esc(m.oxygen)}</span></div>
+    <div class="cell-card-line microbe-card-line"><span class="cell-card-label">机制</span><span>${esc(m.mechanism)}</span></div>
+    <div class="cell-card-line"><span class="cell-card-label">产物</span><span>${esc(m.products)}</span></div>
+    <div class="cell-card-foot">
+      <span>${esc(m.stain)}</span>
+      <span class="cell-card-more">知识卡 →</span>
+    </div>
+  </button>`).join('');
+}
+
+async function renderMicrobeAtlas() {
+  const box = $('#microbeGrid');
+  try {
+    await loadMicrobeData();
+  } catch (e) {
+    if (box) box.innerHTML = `<div class="empty">菌种图鉴载入失败：${esc(e.message)}</div>`;
+    return;
+  }
+  renderMicrobeFilters();
+  renderMicrobeGrid();
+}
+
+function microbeField(label, value) {
+  if (!value) return '';
+  return `<div class="cell-field"><div class="cell-field-label">${esc(label)}</div><div class="cell-field-value">${esc(value)}</div></div>`;
+}
+
+function microbeDetailHtml(m) {
+  const uses = (m.uses || []).map(u => `<span class="cell-use">${esc(u)}</span>`).join('');
+  return `<div class="op-modal-card cell-modal-card microbe-modal-card" role="dialog" aria-modal="true" aria-label="${esc(m.name)} 菌种知识卡">
+    <button type="button" class="op-modal-close" data-microbe-close aria-label="关闭">×</button>
+    <div class="cell-modal-head">
+      <div>
+        <div class="cell-modal-name">${esc(m.name)}<span class="cell-tag microbe-tag ${microbeTagClass(m.group)}">${esc(m.group)}</span></div>
+        <div class="cell-modal-alias microbe-latin">${esc(m.latin)}</div>
+        <div class="cell-modal-cn">${esc(m.subgroup)}</div>
+      </div>
+    </div>
+    <div class="cell-modal-body">
+      <div class="cell-fields">
+        ${microbeField('分类', m.group)}
+        ${microbeField('革兰染色 / 细胞类型', m.stain)}
+        ${microbeField('需氧类型', m.oxygen)}
+        ${microbeField('培养温度', m.temperature)}
+        ${microbeField('培养 pH', m.ph)}
+        ${microbeField('常用培养基', m.medium)}
+        ${microbeField('生物安全', m.bsl)}
+        ${microbeField('主要产物', m.products)}
+      </div>
+      <div class="cell-section">形态与特性</div>
+      <p class="cell-text">${esc(m.shape)}。${esc(m.features)}</p>
+      <div class="cell-section">发酵 / 代谢机制</div>
+      <p class="cell-text">${esc(m.mechanism)}</p>
+      <div class="cell-section">典型用途</div>
+      <div class="cell-uses">${uses}</div>
+      <div class="op-tip"><strong>操作注意</strong>${esc(m.notes)}</div>
+      <p class="cell-disclaimer">工业上的“发酵”常泛指微生物培养与转化，可以是有氧过程；生理学上的“发酵”才专指不依赖外源电子受体的厌氧产能途径。菌株差异通常大于种间差异，实际培养条件、生物安全等级和废弃物处理以菌株说明书、本实验室 SOP 与机构风险评估为准。</p>
+    </div>
+  </div>`;
+}
+
+function openMicrobeDetail(id) {
+  const m = microbeState.microbes.find(x => x.id === id);
+  if (!m) return;
+  let modal = document.getElementById('microbeModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'microbeModal';
+    modal.className = 'op-modal';
+    modal.hidden = true;
+    document.body.appendChild(modal);
+  }
+  modal.innerHTML = '<div class="op-modal-mask" data-microbe-close></div>' + microbeDetailHtml(m);
+  modal.hidden = false;
+  document.body.classList.add('op-modal-open');
+  modal.querySelector('.op-modal-close')?.focus();
+
+  const close = () => {
+    modal.hidden = true;
+    document.body.classList.remove('op-modal-open');
+    document.removeEventListener('keydown', onKey);
+    const card = document.querySelector(`.microbe-card[data-microbe="${id}"]`);
+    if (card) card.focus();
+  };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  // 使用 onclick 而不是重复 addEventListener，避免多次打开后累积旧关闭函数
+  modal.onclick = e => { if (e.target.closest('[data-microbe-close]')) close(); };
+  document.addEventListener('keydown', onKey);
+}
+
+document.addEventListener('click', e => {
+  const filter = e.target.closest && e.target.closest('[data-microbe-filter]');
+  if (filter) {
+    const value = filter.dataset.value || '';
+    if (filter.dataset.microbeFilter === 'group') microbeState.group = value;
+    if (filter.dataset.microbeFilter === 'oxygen') microbeState.oxygen = value;
+    renderMicrobeFilters();
+    renderMicrobeGrid();
+    return;
+  }
+  const card = e.target.closest && e.target.closest('.microbe-card[data-microbe]');
+  if (card) openMicrobeDetail(card.dataset.microbe);
+});
+
+document.addEventListener('keydown', e => {
+  const card = e.target.closest && e.target.closest('.microbe-card[data-microbe]');
+  if (card && (e.key === 'Enter' || e.key === ' ')) {
+    e.preventDefault();
+    openMicrobeDetail(card.dataset.microbe);
+  }
+});
+
+(() => {
+  const search = document.getElementById('microbeSearch');
+  if (!search) return;
+  search.addEventListener('input', () => {
+    microbeState.keyword = search.value || '';
+    renderMicrobeFilters();
+    renderMicrobeGrid();
   });
 })();
