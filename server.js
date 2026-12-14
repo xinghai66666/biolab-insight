@@ -16,6 +16,7 @@ const analyzer = require('./lib/analyzer');
 const store = require('./lib/store');
 const CELL_ATLAS = require('./lib/cell-atlas');
 const MICROBE_ATLAS = require('./lib/microbe-atlas');
+const MECHANISM_ATLAS = require('./lib/mechanism-atlas');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -270,6 +271,28 @@ const server = http.createServer(async (req, res) => {
       const microbe = MICROBE_ATLAS.MICROBES.find(x => x.id === id);
       if (!microbe) return send(res, 404, { error: '未收录该菌种' });
       return send(res, 200, { microbe });
+    }
+
+    // 作用机制图鉴：机制图节点、分步解读与典型应用
+    if (p === '/api/mechanisms' && req.method === 'GET') {
+      return send(res, 200, {
+        mechanisms: MECHANISM_ATLAS.MECHANISMS,
+        groups: MECHANISM_ATLAS.MECHANISM_GROUPS
+      });
+    }
+
+    if (p === '/api/mechanisms/meta' && req.method === 'GET') {
+      return send(res, 200, {
+        total: MECHANISM_ATLAS.MECHANISMS.length,
+        groups: MECHANISM_ATLAS.MECHANISM_GROUPS
+      });
+    }
+
+    if (p.startsWith('/api/mechanisms/') && req.method === 'GET') {
+      const id = decodeURIComponent(p.split('/').pop());
+      const mechanism = MECHANISM_ATLAS.MECHANISMS.find(x => x.id === id);
+      if (!mechanism) return send(res, 404, { error: '未收录该作用机制' });
+      return send(res, 200, { mechanism });
     }
 
     if (p === '/api/qa' && req.method === 'POST') {

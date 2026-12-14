@@ -60,6 +60,7 @@ function switchView(view) {
     operations: ['实验操作库', '基本实验操作与常用仪器的规范操作图解'],
     cells: ['细胞图鉴', '常用细胞系的形态、培养类型与传代要点'],
     microbes: ['菌种图鉴', '常用细菌与真菌的分类、需氧类型与发酵代谢机制'],
+    mechanisms: ['作用机制图鉴', '靶向、免疫、核酸和检测机制的图文解读'],
     qa: ['实验问答', '问实验细节、参数与疑惑，回答均标注知识来源'],
     settings: ['设置', '外观与阅读偏好：字号大小、背景颜色与夜间模式'],
     about: ['说明', '系统能力、数据架构与使用说明']
@@ -75,12 +76,13 @@ function switchView(view) {
   if (view === 'operations') renderOperations();
   if (view === 'cells') renderCellAtlas();
   if (view === 'microbes') renderMicrobeAtlas();
+  if (view === 'mechanisms') renderMechanismAtlas();
   // 切换视图时回到页面顶部，避免沿用上一页的滚动位置
   if (!prevActive || prevActive.id !== 'view-' + view) window.scrollTo(0, 0);
 }
 
 // 折叠态在图标后显示短名称，避免只剩图标难以辨认
-const NAV_SHORT = { qa: '问答', dashboard: '数据', new: '分析', records: '记录', protocol: '知识', operations: '操作', cells: '细胞', microbes: '菌种', about: '说明', settings: '设置' };
+const NAV_SHORT = { qa: '问答', dashboard: '数据', new: '分析', records: '记录', protocol: '知识', operations: '操作', cells: '细胞', microbes: '菌种', mechanisms: '机制', about: '说明', settings: '设置' };
 $$('.nav-item').forEach(b => {
   const short = document.createElement('span');
   short.className = 'nav-short';
@@ -1656,5 +1658,251 @@ document.addEventListener('keydown', e => {
     microbeState.keyword = search.value || '';
     renderMicrobeFilters();
     renderMicrobeGrid();
+  });
+})();
+
+/* ===== 作用机制图鉴 =====
+ * 用结构化节点绘制 SVG 机制图：卡片显示缩略图，知识卡显示大图与分步解读。
+ */
+const mechanismState = { mechanisms: [], groups: [], group: '', keyword: '', loaded: false };
+const MECH_COLORS = {
+  '靶向治疗': '#2563EB',
+  '免疫治疗': '#7C3AED',
+  '核酸与基因': '#0D9488',
+  '检测原理': '#D97706'
+};
+
+function mechanismColor(category) {
+  return MECH_COLORS[category] || '#2563EB';
+}
+
+function mechIconSvg(type, cx, cy, color) {
+  const open = `<g fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">`;
+  const close = '</g>';
+  let body = '';
+  if (type === 'ligand') {
+    body = `<circle cx="${cx - 6}" cy="${cy}" r="8"/><circle cx="${cx + 10}" cy="${cy - 5}" r="4"/><circle cx="${cx + 10}" cy="${cy + 6}" r="3"/>`;
+  } else if (type === 'antibody') {
+    body = `<path d="M${cx} ${cy + 14} L${cx} ${cy - 2} L${cx - 11} ${cy - 13} M${cx} ${cy - 2} L${cx + 11} ${cy - 13}"/><circle cx="${cx - 12}" cy="${cy - 14}" r="2.5" fill="${color}"/><circle cx="${cx + 12}" cy="${cy - 14}" r="2.5" fill="${color}"/>`;
+  } else if (type === 'receptor') {
+    body = `<path d="M${cx - 18} ${cy + 13} H${cx + 18}"/><path d="M${cx - 10} ${cy - 11} V${cy + 1} Q${cx - 10} ${cy + 10} ${cx} ${cy + 10} Q${cx + 10} ${cy + 10} ${cx + 10} ${cy + 1} V${cy - 11}"/>`;
+  } else if (type === 'cell') {
+    body = `<circle cx="${cx}" cy="${cy}" r="15"/><circle cx="${cx + 2}" cy="${cy + 1}" r="6"/>`;
+  } else if (type === 'tcell') {
+    body = `<circle cx="${cx}" cy="${cy + 2}" r="14"/><path d="M${cx - 8} ${cy - 11} l-3 -6 M${cx} ${cy - 13} v-7 M${cx + 8} ${cy - 11} l3 -6"/>`;
+  } else if (type === 'block') {
+    body = `<circle cx="${cx}" cy="${cy}" r="14"/><path d="M${cx - 9} ${cy + 9} L${cx + 9} ${cy - 9}"/>`;
+  } else if (type === 'signal') {
+    body = `<path d="M${cx + 3} ${cy - 16} L${cx - 9} ${cy + 2} H${cx} L${cx - 3} ${cy + 16} L${cx + 10} ${cy - 4} H${cx + 1} Z" fill="${color}" fill-opacity=".18"/>`;
+  } else if (type === 'payload') {
+    body = `<path d="M${cx} ${cy - 15} L${cx + 14} ${cy} L${cx} ${cy + 15} L${cx - 14} ${cy} Z" fill="${color}" fill-opacity=".16"/>`;
+  } else if (type === 'enzyme') {
+    body = `<circle cx="${cx + 2}" cy="${cy}" r="13"/><path d="M${cx - 10} ${cy - 7} l8 7 l-8 7"/>`;
+  } else if (type === 'virus') {
+    body = `<circle cx="${cx}" cy="${cy}" r="11"/><path d="M${cx} ${cy - 11} v-5 M${cx} ${cy + 11} v5 M${cx - 11} ${cy} h-5 M${cx + 11} ${cy} h5 M${cx - 8} ${cy - 8} l-4 -4 M${cx + 8} ${cy - 8} l4 -4 M${cx - 8} ${cy + 8} l-4 4 M${cx + 8} ${cy + 8} l4 4"/>`;
+  } else if (type === 'shield') {
+    body = `<path d="M${cx} ${cy - 15} L${cx + 13} ${cy - 9} V${cy + 3} Q${cx + 13} ${cy + 12} ${cx} ${cy + 16} Q${cx - 13} ${cy + 12} ${cx - 13} ${cy + 3} V${cy - 9} Z"/><path d="M${cx - 5} ${cy} l4 4 l7 -8"/>`;
+  } else if (type === 'lipid') {
+    body = `<circle cx="${cx}" cy="${cy - 5}" r="7"/><path d="M${cx - 4} ${cy + 3} v9 M${cx + 4} ${cy + 3} v9"/>`;
+  } else if (type === 'rna') {
+    body = `<path d="M${cx - 16} ${cy - 9} Q${cx - 8} ${cy + 1} ${cx} ${cy - 9} T${cx + 16} ${cy - 9}"/><path d="M${cx - 16} ${cy + 7} Q${cx - 8} ${cy + 17} ${cx} ${cy + 7} T${cx + 16} ${cy + 7}"/>`;
+  } else if (type === 'dna') {
+    body = `<path d="M${cx - 12} ${cy - 15} Q${cx + 12} ${cy - 5} ${cx - 12} ${cy + 5} T${cx - 12} ${cy + 15}"/><path d="M${cx + 12} ${cy - 15} Q${cx - 12} ${cy - 5} ${cx + 12} ${cy + 5} T${cx + 12} ${cy + 15}"/><path d="M${cx - 8} ${cy - 9} h16 M${cx - 7} ${cy} h14 M${cx - 8} ${cy + 9} h16"/>`;
+  } else if (type === 'gene') {
+    body = `<rect x="${cx - 15}" y="${cy - 11}" width="30" height="22" rx="5"/><path d="M${cx - 8} ${cy - 4} h16 M${cx - 8} ${cy + 4} h10"/>`;
+  } else {
+    body = `<rect x="${cx - 15}" y="${cy - 12}" width="30" height="22" rx="4"/><path d="M${cx - 9} ${cy + 4} l6 -8 l5 5 l6 -8"/>`;
+  }
+  return open + body + close;
+}
+
+function mechanismDiagram(m, uid) {
+  const color = mechanismColor(m.category);
+  const nodes = m.nodes || [];
+  const W = 920, H = 176, margin = 18, gap = 38, nodeY = 34, nodeH = 118;
+  const nodeW = (W - margin * 2 - gap * (nodes.length - 1)) / nodes.length;
+  const markerId = 'mech-arrow-' + uid;
+  const arrows = nodes.slice(0, -1).map((_, i) => {
+    const x1 = margin + i * (nodeW + gap) + nodeW + 7;
+    const x2 = margin + (i + 1) * (nodeW + gap) - 7;
+    return `<line x1="${x1}" y1="${nodeY + 53}" x2="${x2}" y2="${nodeY + 53}" stroke="${color}" stroke-width="2" marker-end="url(#${markerId})"/>`;
+  }).join('');
+  const boxes = nodes.map((n, i) => {
+    const x = margin + i * (nodeW + gap);
+    const cx = x + nodeW / 2;
+    return `<g>
+      <rect x="${x}" y="${nodeY}" width="${nodeW}" height="${nodeH}" rx="12" fill="var(--surface-alt)" stroke="${color}" stroke-opacity=".42"/>
+      ${mechIconSvg(n.icon, cx, nodeY + 40, color)}
+      <text x="${cx}" y="${nodeY + 78}" text-anchor="middle" fill="var(--text)" font-size="14" font-weight="600">${esc(n.title)}</text>
+      <text x="${cx}" y="${nodeY + 99}" text-anchor="middle" fill="var(--muted)" font-size="11">${esc(n.caption)}</text>
+    </g>`;
+  }).join('');
+  return `<svg class="mech-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(m.name)}机制示意图">
+    <defs><marker id="${markerId}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="${color}"/></marker></defs>
+    ${arrows}${boxes}
+  </svg>`;
+}
+
+async function loadMechanismData() {
+  if (mechanismState.loaded) return;
+  const data = await api('/api/mechanisms');
+  mechanismState.mechanisms = data.mechanisms || [];
+  mechanismState.groups = data.groups || [];
+  mechanismState.loaded = true;
+}
+
+function mechanismMatches(m, group) {
+  const g = group !== undefined ? group : mechanismState.group;
+  if (g && m.category !== g) return false;
+  const kw = mechanismState.keyword.trim().toLowerCase();
+  if (!kw) return true;
+  const hay = [
+    m.name, m.alias, m.category, m.target, m.summary, m.outcome,
+    (m.uses || []).join(' '),
+    (m.nodes || []).map(n => n.title + ' ' + n.caption).join(' '),
+    (m.steps || []).map(s => s.title + ' ' + s.detail).join(' ')
+  ].join(' ').toLowerCase();
+  return hay.includes(kw);
+}
+
+function renderMechanismFilters() {
+  const box = $('#mechanismFilters');
+  if (!box) return;
+  const items = [{ label: '全部', value: '' }, ...mechanismState.groups.map(g => ({ label: g, value: g }))];
+  box.innerHTML = items.map(it => {
+    const n = mechanismState.mechanisms.filter(m => mechanismMatches(m, it.value)).length;
+    return `<button type="button" class="mech-filter${mechanismState.group === it.value ? ' active' : ''}" data-mech-group="${esc(it.value)}" aria-pressed="${mechanismState.group === it.value}">${esc(it.label)}<span class="mech-filter-n">${n}</span></button>`;
+  }).join('');
+}
+
+function renderMechanismGrid() {
+  const box = $('#mechanismGrid');
+  if (!box) return;
+  const list = mechanismState.mechanisms.filter(m => mechanismMatches(m));
+  const hint = $('#mechanismCountHint');
+  if (hint) {
+    hint.textContent = `共 ${mechanismState.mechanisms.length} 个机制` +
+      (mechanismState.group ? ` · ${mechanismState.group} ${list.length} 个` : '') +
+      (mechanismState.keyword ? ` · 命中 ${list.length} 个` : '');
+  }
+  if (!list.length) {
+    box.innerHTML = '<div class="empty">没有匹配的机制，换个关键词或分类试试。</div>';
+    return;
+  }
+  box.innerHTML = list.map(m => `<button type="button" class="mech-card" data-mechanism="${esc(m.id)}" aria-label="查看 ${esc(m.name)} 作用机制">
+    <div class="mech-card-head">
+      <span class="mech-card-name">${esc(m.name)}</span>
+      <span class="mech-tag" style="--mech-color:${mechanismColor(m.category)}">${esc(m.category)}</span>
+    </div>
+    <div class="mech-card-alias">${esc(m.alias)}</div>
+    <p class="mech-summary">${esc(m.summary)}</p>
+    <div class="mech-figure">${mechanismDiagram(m, m.id + '-card')}</div>
+    <div class="mech-scroll-hint">左右滑动查看完整机制图 →</div>
+    <div class="mech-card-foot"><span>作用对象：${esc(m.target)}</span><span class="mech-more">图文解读 →</span></div>
+  </button>`).join('');
+}
+
+async function renderMechanismAtlas() {
+  const box = $('#mechanismGrid');
+  try {
+    await loadMechanismData();
+  } catch (e) {
+    if (box) box.innerHTML = `<div class="empty">作用机制图鉴载入失败：${esc(e.message)}</div>`;
+    return;
+  }
+  renderMechanismFilters();
+  renderMechanismGrid();
+}
+
+function mechanismDetailHtml(m) {
+  const steps = (m.steps || []).map((s, i) => `<li class="mech-step"><div class="mech-step-no">${i + 1}</div><div><div class="mech-step-title">${esc(s.title)}</div><div class="mech-step-detail">${esc(s.detail)}</div></div></li>`).join('');
+  const uses = (m.uses || []).map(u => `<span class="cell-use">${esc(u)}</span>`).join('');
+  const field = (label, value) => `<div class="cell-field"><div class="cell-field-label">${esc(label)}</div><div class="cell-field-value">${esc(value)}</div></div>`;
+  return `<div class="op-modal-card cell-modal-card mech-modal-card" role="dialog" aria-modal="true" aria-label="${esc(m.name)} 作用机制">
+    <button type="button" class="op-modal-close" data-mech-close aria-label="关闭">×</button>
+    <div class="cell-modal-head">
+      <div>
+        <div class="cell-modal-name">${esc(m.name)}<span class="mech-tag" style="--mech-color:${mechanismColor(m.category)}">${esc(m.category)}</span></div>
+        <div class="cell-modal-alias">${esc(m.alias)}</div>
+        <div class="cell-modal-cn">${esc(m.summary)}</div>
+      </div>
+    </div>
+    <div class="cell-modal-body">
+      <div class="mech-modal-figure">${mechanismDiagram(m, m.id + '-modal')}</div>
+      <div class="mech-scroll-hint">左右滑动查看完整机制图 →</div>
+      <div class="mech-modal-layout">
+        <div>
+          <div class="cell-section" style="margin-top:6px">分步机制</div>
+          <ol class="mech-steps">${steps}</ol>
+        </div>
+        <aside class="mech-aside">
+          <div class="cell-fields">
+            ${field('作用对象', m.target)}
+            ${field('作用结果', m.outcome)}
+          </div>
+          <div class="cell-section">典型应用</div>
+          <div class="cell-uses">${uses}</div>
+          <div class="op-tip"><strong>注意事项</strong>${esc(m.notes)}</div>
+        </aside>
+      </div>
+      <p class="cell-disclaimer">示意图仅表达机制的先后关系和主要参与者，不表示真实空间比例、分子数量或结构细节；具体药物、试剂与检测流程以说明书、验证记录和本实验室 SOP 为准。</p>
+    </div>
+  </div>`;
+}
+
+function openMechanismDetail(id) {
+  const m = mechanismState.mechanisms.find(x => x.id === id);
+  if (!m) return;
+  let modal = document.getElementById('mechanismModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'mechanismModal';
+    modal.className = 'op-modal';
+    modal.hidden = true;
+    document.body.appendChild(modal);
+  }
+  modal.innerHTML = '<div class="op-modal-mask" data-mech-close></div>' + mechanismDetailHtml(m);
+  modal.hidden = false;
+  document.body.classList.add('op-modal-open');
+  modal.querySelector('.op-modal-close')?.focus();
+  const close = () => {
+    modal.hidden = true;
+    document.body.classList.remove('op-modal-open');
+    document.removeEventListener('keydown', onKey);
+    const card = document.querySelector(`.mech-card[data-mechanism="${id}"]`);
+    if (card) card.focus();
+  };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  modal.onclick = e => { if (e.target.closest('[data-mech-close]')) close(); };
+  document.addEventListener('keydown', onKey);
+}
+
+document.addEventListener('click', e => {
+  const filter = e.target.closest && e.target.closest('[data-mech-group]');
+  if (filter) {
+    mechanismState.group = filter.dataset.mechGroup || '';
+    renderMechanismFilters();
+    renderMechanismGrid();
+    return;
+  }
+  const card = e.target.closest && e.target.closest('.mech-card[data-mechanism]');
+  if (card) openMechanismDetail(card.dataset.mechanism);
+});
+
+document.addEventListener('keydown', e => {
+  const card = e.target.closest && e.target.closest('.mech-card[data-mechanism]');
+  if (card && (e.key === 'Enter' || e.key === ' ')) {
+    e.preventDefault();
+    openMechanismDetail(card.dataset.mechanism);
+  }
+});
+
+(() => {
+  const search = document.getElementById('mechanismSearch');
+  if (!search) return;
+  search.addEventListener('input', () => {
+    mechanismState.keyword = search.value || '';
+    renderMechanismFilters();
+    renderMechanismGrid();
   });
 })();
